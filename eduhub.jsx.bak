@@ -1,0 +1,1214 @@
+import { useState, useRef, useEffect, useCallback } from "react";
+
+/* ── PERSISTENT STORAGE ─────────────────────────────────────────────────────── */
+const sg = async k => { try { const r = await window.storage?.get(k); return r ? JSON.parse(r.value) : null; } catch { return null; } };
+const ss = async (k, v) => { try { await window.storage?.set(k, JSON.stringify(v)); } catch {} };
+
+/* ── THEME ──────────────────────────────────────────────────────────────────── */
+const mkT = d => ({
+  dark: d,
+  bg: d ? "#070E25" : "#F4F7FF",
+  bg2: d ? "#0C1535" : "#E8EEFF",
+  card: d ? "rgba(10,18,50,0.9)" : "rgba(255,255,255,0.96)",
+  nav: d ? "rgba(5,9,24,0.96)" : "rgba(255,255,255,0.98)",
+  t1: d ? "#EDF2FF" : "#0F172A",
+  t2: d ? "#8899BB" : "#4B5563",
+  t3: d ? "#3D4F70" : "#CBD5E1",
+  border: d ? "rgba(255,255,255,0.07)" : "rgba(15,23,42,0.1)",
+  inp: d ? "#0C1535" : "#EEF2FF",
+  inpB: d ? "rgba(255,255,255,0.11)" : "rgba(15,23,42,0.16)",
+  A: "#F59E0B", B: "#0EA5E9", C: "#10B981", D: "#8B5CF6", E: "#F43F5E", O: "#F97316",
+  shadow: d ? "0 4px 32px rgba(0,0,0,0.55)" : "0 2px 20px rgba(15,23,42,0.1)",
+});
+
+/* ── CLAUDE API ─────────────────────────────────────────────────────────────── */
+async function claude(system, messages, max = 1200) {
+  try {
+    const res = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "claude-sonnet-4-20250514", max_tokens: max, system, messages }),
+    });
+    const d = await res.json();
+    return d.content?.map(b => b.text || "").join("") || "No response received.";
+  } catch (e) { return `Connection error. Please check your internet and try again.`; }
+}
+
+/* ── GRADE CONTEXT ──────────────────────────────────────────────────────────── */
+const gradeCtx = g => {
+  const n = parseInt(g);
+  if (n <= 5) return `Elementary school student (Grade ${g}). Use very simple language, short sentences, fun relatable examples. No jargon. Keep responses brief and friendly.`;
+  if (n <= 8) return `Middle school student (Grade ${g}). Use clear language with relatable examples. Moderate complexity. Introduce proper terms but explain them.`;
+  if (n <= 10) return `High school student (Grade ${g}). Standard academic language is appropriate. Use proper terminology. Give complete explanations.`;
+  return `Senior high school student (Grade ${g}). Advanced academic content is appropriate. Include detailed reasoning, proper terminology, and nuanced explanations.`;
+};
+
+/* ── SPEECH UTILS ───────────────────────────────────────────────────────────── */
+const SpeechRec = typeof window !== "undefined" && (window.SpeechRecognition || window.webkitSpeechRecognition);
+const speak = (text) => { try { window.speechSynthesis?.cancel(); const u = new SpeechSynthesisUtterance(text.slice(0, 600)); u.rate = 0.92; u.pitch = 1.05; window.speechSynthesis.speak(u); } catch {} };
+const stopSpeak = () => { try { window.speechSynthesis?.cancel(); } catch {} };
+
+/* ── SHARED UI ──────────────────────────────────────────────────────────────── */
+function Card({ t, children, style = {}, glow }) {
+  return <div style={{ background: t.card, border: `1px solid ${t.border}`, borderRadius: 16, padding: 24, backdropFilter: "blur(20px)", boxShadow: glow ? `${t.shadow}, 0 0 40px ${glow}18` : t.shadow, ...style }}>{children}</div>;
+}
+
+function Btn({ t, children, onClick, variant = "primary", style = {}, disabled = false, full }) {
+  const [h, setH] = useState(false);
+  const bg = { primary: `linear-gradient(135deg,${t.A},#FBBF24)`, blue: `linear-gradient(135deg,${t.B},#38BDF8)`, green: `linear-gradient(135deg,${t.C},#34D399)`, ghost: t.inp, danger: `linear-gradient(135deg,${t.E},#FB7185)`, violet: `linear-gradient(135deg,${t.D},#A78BFA)` };
+  const col = { primary: "#0F172A", blue: "#0F172A", green: "#0F172A", ghost: t.t1, danger: "#fff", violet: "#fff" };
+  return (
+    <button onClick={onClick} disabled={disabled}
+      onMouseEnter={() => setH(true)} onMouseLeave={() => setH(false)}
+      style={{ background: bg[variant] || bg.primary, color: col[variant] || col.primary, borderRadius: 10, padding: "10px 20px", fontWeight: 700, fontSize: 14, cursor: disabled ? "not-allowed" : "pointer", border: `1px solid ${t.border}`, fontFamily: "inherit", transition: "all 0.15s", opacity: disabled ? 0.5 : h ? 0.88 : 1, transform: h && !disabled ? "translateY(-1px)" : "none", width: full ? "100%" : "auto", ...style }}>
+      {children}
+    </button>
+  );
+}
+
+function Field({ t, label, children, style = {} }) {
+  return <div style={style}>{label && <label style={{ display: "block", color: t.t2, fontSize: 11, fontWeight: 700, marginBottom: 6, textTransform: "uppercase", letterSpacing: 0.8 }}>{label}</label>}{children}</div>;
+}
+
+const iS = t => ({ width: "100%", background: t.inp, color: t.t1, border: `1px solid ${t.inpB}`, borderRadius: 10, padding: "11px 14px", fontFamily: "inherit", fontSize: 14, boxSizing: "border-box", outline: "none" });
+
+function Badge({ t, children, color }) {
+  return <span style={{ background: (color || t.B) + "22", color: color || t.B, border: `1px solid ${(color || t.B)}44`, borderRadius: 20, padding: "3px 10px", fontSize: 11, fontWeight: 700, letterSpacing: 0.5, textTransform: "uppercase" }}>{children}</span>;
+}
+
+function Spinner() { return <div style={{ width: 18, height: 18, border: "2px solid rgba(255,255,255,0.3)", borderTopColor: "#fff", borderRadius: "50%", animation: "spin 0.7s linear infinite", display: "inline-block" }} />; }
+
+/* ── AUTH PAGE ──────────────────────────────────────────────────────────────── */
+function AuthPage({ t, onLogin }) {
+  const [mode, setMode] = useState("login");
+  const [form, setForm] = useState({ name: "", email: "", grade: "9", school: "", password: "" });
+  const [err, setErr] = useState("");
+  const [loading, setLoading] = useState(false);
+  const u = k => e => setForm(f => ({ ...f, [k]: e.target.value }));
+
+  const submit = async () => {
+    setErr(""); setLoading(true);
+    if (mode === "signup") {
+      if (!form.name.trim() || !form.email.trim() || !form.school.trim() || !form.password) { setErr("Please fill in all fields."); setLoading(false); return; }
+      if (!form.email.includes("@")) { setErr("Please enter a valid email address."); setLoading(false); return; }
+      const existing = await sg("eduhub-user-" + form.email.toLowerCase().replace(/[^a-z0-9]/g, ""));
+      if (existing) { setErr("An account with this email already exists. Please log in."); setLoading(false); return; }
+      const user = { ...form, id: Date.now().toString(), roboticsLevel: null, createdAt: new Date().toISOString() };
+      await ss("eduhub-user-" + form.email.toLowerCase().replace(/[^a-z0-9]/g, ""), user);
+      onLogin(user);
+    } else {
+      if (!form.email.trim() || !form.password) { setErr("Please enter your email and password."); setLoading(false); return; }
+      const saved = await sg("eduhub-user-" + form.email.toLowerCase().replace(/[^a-z0-9]/g, ""));
+      if (!saved) { setErr("No account found with that email. Please sign up first."); setLoading(false); return; }
+      if (saved.password !== form.password) { setErr("Incorrect password. Please try again."); setLoading(false); return; }
+      onLogin(saved);
+    }
+    setLoading(false);
+  };
+
+  return (
+    <div style={{ minHeight: "100vh", background: t.bg, display: "flex", alignItems: "center", justifyContent: "center", padding: 20, fontFamily: "'Sora','DM Sans',system-ui,sans-serif", position: "relative", overflow: "hidden" }}>
+      <style>{`@import url('https://fonts.googleapis.com/css2?family=Sora:wght@400;600;700;800;900&family=DM+Sans:wght@400;500;700&display=swap'); @keyframes spin{to{transform:rotate(360deg)}} @keyframes fadeUp{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:none}} input:focus,select:focus,textarea:focus{border-color:${t.B} !important;box-shadow:0 0 0 3px ${t.B}22 !important}`}</style>
+      <div style={{ position: "fixed", top: "-20%", right: "-10%", width: 600, height: 600, borderRadius: "50%", background: t.B, opacity: 0.05, filter: "blur(90px)", pointerEvents: "none" }} />
+      <div style={{ position: "fixed", bottom: "-20%", left: "-10%", width: 500, height: 500, borderRadius: "50%", background: t.D, opacity: 0.05, filter: "blur(90px)", pointerEvents: "none" }} />
+
+      <div style={{ width: "100%", maxWidth: 420, animation: "fadeUp 0.4s ease" }}>
+        <div style={{ textAlign: "center", marginBottom: 32 }}>
+          <div style={{ width: 60, height: 60, borderRadius: 18, background: `linear-gradient(135deg,${t.B},${t.D})`, display: "inline-flex", alignItems: "center", justifyContent: "center", marginBottom: 14, boxShadow: `0 8px 32px ${t.B}40` }}>
+            <span style={{ fontWeight: 900, color: "#fff", fontSize: 26, fontFamily: "Sora,sans-serif" }}>E</span>
+          </div>
+          <h1 style={{ fontSize: 28, fontWeight: 900, color: t.t1, margin: 0, fontFamily: "Sora,sans-serif" }}>EduHub <span style={{ color: t.B }}>AI</span></h1>
+          <p style={{ color: t.t2, marginTop: 6, fontSize: 14 }}>Your intelligent learning companion</p>
+        </div>
+
+        <Card t={t} style={{ padding: 28 }}>
+          <div style={{ display: "flex", background: t.inp, borderRadius: 10, padding: 4, marginBottom: 22 }}>
+            {["login", "signup"].map(m => (
+              <button key={m} onClick={() => { setMode(m); setErr(""); }}
+                style={{ flex: 1, padding: "9px", borderRadius: 8, border: "none", cursor: "pointer", fontFamily: "inherit", fontWeight: 700, fontSize: 14, transition: "all 0.2s", background: mode === m ? t.card : "transparent", color: mode === m ? t.t1 : t.t2, boxShadow: mode === m ? "0 2px 8px rgba(0,0,0,0.12)" : "none" }}>
+                {m === "login" ? "Log In" : "Sign Up"}
+              </button>
+            ))}
+          </div>
+
+          <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+            {mode === "signup" && <Field t={t} label="Full Name"><input value={form.name} onChange={u("name")} placeholder="Your full name" style={iS(t)} /></Field>}
+            <Field t={t} label="Email Address"><input value={form.email} onChange={u("email")} type="email" placeholder="you@email.com" style={iS(t)} /></Field>
+            {mode === "signup" && (
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+                <Field t={t} label="Grade">
+                  <select value={form.grade} onChange={u("grade")} style={iS(t)}>
+                    {Array.from({ length: 12 }, (_, i) => <option key={i + 1} value={i + 1}>Grade {i + 1}</option>)}
+                  </select>
+                </Field>
+                <Field t={t} label="School Name"><input value={form.school} onChange={u("school")} placeholder="School name" style={iS(t)} /></Field>
+              </div>
+            )}
+            <Field t={t} label="Password"><input value={form.password} onChange={u("password")} type="password" placeholder="••••••••" style={iS(t)} /></Field>
+          </div>
+
+          {err && <div style={{ color: t.E, fontSize: 13, margin: "14px 0", padding: "10px 14px", background: t.E + "14", borderRadius: 8, border: `1px solid ${t.E}33` }}>{err}</div>}
+          <Btn t={t} onClick={submit} disabled={loading} full style={{ marginTop: 18, padding: "13px", fontSize: 15 }}>
+            {loading ? <Spinner /> : mode === "login" ? "Log In" : "Create Account"}
+          </Btn>
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+/* ── PROFILE PAGE ───────────────────────────────────────────────────────────── */
+function ProfilePage({ t, user, onUpdate, onBack }) {
+  const [form, setForm] = useState({ ...user });
+  const [saved, setSaved] = useState(false);
+  const [pwForm, setPwForm] = useState({ current: "", next: "", confirm: "" });
+  const [pwErr, setPwErr] = useState("");
+  const u = k => e => setForm(f => ({ ...f, [k]: e.target.value }));
+
+  const handleSave = async () => {
+    const updated = { ...user, ...form };
+    await ss("eduhub-user-" + updated.email.toLowerCase().replace(/[^a-z0-9]/g, ""), updated);
+    onUpdate(updated); setSaved(true); setTimeout(() => setSaved(false), 2500);
+  };
+
+  const handlePw = async () => {
+    setPwErr("");
+    if (pwForm.current !== user.password) { setPwErr("Current password is incorrect."); return; }
+    if (pwForm.next.length < 6) { setPwErr("New password must be at least 6 characters."); return; }
+    if (pwForm.next !== pwForm.confirm) { setPwErr("Passwords do not match."); return; }
+    const updated = { ...user, password: pwForm.next };
+    await ss("eduhub-user-" + updated.email.toLowerCase().replace(/[^a-z0-9]/g, ""), updated);
+    onUpdate(updated); setPwForm({ current: "", next: "", confirm: "" }); setPwErr("Password updated successfully!");
+  };
+
+  return (
+    <div style={{ animation: "fadeUp 0.3s ease" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 28 }}>
+        <Btn t={t} variant="ghost" onClick={onBack} style={{ padding: "8px 16px", fontSize: 13 }}>← Back</Btn>
+        <h2 style={{ fontSize: 26, fontWeight: 900, color: t.t1, margin: 0 }}>My Profile</h2>
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "220px 1fr", gap: 20 }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          <Card t={t} style={{ textAlign: "center", padding: 28 }}>
+            <div style={{ width: 76, height: 76, borderRadius: "50%", background: `linear-gradient(135deg,${t.B},${t.D})`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 30, fontWeight: 900, color: "#fff", margin: "0 auto 14px" }}>
+              {user.name?.[0]?.toUpperCase()}
+            </div>
+            <div style={{ color: t.t1, fontWeight: 800, fontSize: 16, marginBottom: 4 }}>{user.name}</div>
+            <div style={{ color: t.t2, fontSize: 13 }}>Grade {user.grade}</div>
+            <div style={{ color: t.t2, fontSize: 12, marginTop: 3 }}>{user.school}</div>
+            <div style={{ marginTop: 12, padding: "6px 12px", background: t.B + "18", borderRadius: 8, color: t.B, fontSize: 12, fontWeight: 700 }}>Student Account</div>
+          </Card>
+          <Card t={t} style={{ padding: 18 }}>
+            <div style={{ color: t.t2, fontSize: 12, fontWeight: 700, marginBottom: 10, textTransform: "uppercase", letterSpacing: 0.8 }}>Account Info</div>
+            <div style={{ color: t.t2, fontSize: 12, marginBottom: 6 }}>Member since</div>
+            <div style={{ color: t.t1, fontSize: 13, fontWeight: 600 }}>{new Date(user.createdAt || Date.now()).toLocaleDateString("en-US", { month: "long", year: "numeric" })}</div>
+          </Card>
+        </div>
+
+        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          <Card t={t}>
+            <div style={{ fontWeight: 800, color: t.t1, fontSize: 16, marginBottom: 18 }}>Edit Profile Information</div>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14, marginBottom: 14 }}>
+              <Field t={t} label="Full Name"><input value={form.name} onChange={u("name")} style={iS(t)} /></Field>
+              <Field t={t} label="Email Address"><input value={form.email} onChange={u("email")} type="email" style={iS(t)} /></Field>
+              <Field t={t} label="Grade">
+                <select value={form.grade} onChange={u("grade")} style={iS(t)}>
+                  {Array.from({ length: 12 }, (_, i) => <option key={i + 1} value={i + 1}>Grade {i + 1}</option>)}
+                </select>
+              </Field>
+              <Field t={t} label="School Name"><input value={form.school} onChange={u("school")} style={iS(t)} /></Field>
+            </div>
+            <Btn t={t} onClick={handleSave} style={{ padding: "11px 28px" }}>{saved ? "Saved!" : "Save Changes"}</Btn>
+          </Card>
+
+          <Card t={t}>
+            <div style={{ fontWeight: 800, color: t.t1, fontSize: 16, marginBottom: 18 }}>Change Password</div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <Field t={t} label="Current Password"><input value={pwForm.current} onChange={e => setPwForm(p => ({ ...p, current: e.target.value }))} type="password" placeholder="••••••••" style={iS(t)} /></Field>
+              <Field t={t} label="New Password"><input value={pwForm.next} onChange={e => setPwForm(p => ({ ...p, next: e.target.value }))} type="password" placeholder="••••••••" style={iS(t)} /></Field>
+              <Field t={t} label="Confirm New Password"><input value={pwForm.confirm} onChange={e => setPwForm(p => ({ ...p, confirm: e.target.value }))} type="password" placeholder="••••••••" style={iS(t)} /></Field>
+            </div>
+            {pwErr && <div style={{ color: pwErr.includes("successfully") ? t.C : t.E, fontSize: 13, marginTop: 10 }}>{pwErr}</div>}
+            <Btn t={t} variant="blue" onClick={handlePw} style={{ marginTop: 14, padding: "11px 28px" }}>Update Password</Btn>
+          </Card>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ── DASHBOARD ──────────────────────────────────────────────────────────────── */
+function Dashboard({ t, user, setPage }) {
+  const tiles = [
+    { id: "classroom", title: "Live Capture", desc: "Record and transcribe class lectures in real time.", color: t.B },
+    { id: "notes", title: "AI Notes", desc: "Generate exam-ready PDF notes from transcripts or uploads.", color: t.A },
+    { id: "videos", title: "AI Videos", desc: "Turn your notes into step-by-step explainer storyboards.", color: t.D },
+    { id: "mistakes", title: "Mistake Detection", desc: "AI finds errors in your answers with kind guidance.", color: t.E },
+    { id: "doubt", title: "Voice Doubt Solver", desc: "Speak your question, hear a clear voice explanation.", color: t.C },
+    { id: "robotics", title: "Robotics & AI Hub", desc: "Arduino help, sensor guides, project ideas, live mentoring.", color: t.O },
+  ];
+  const gradeN = parseInt(user.grade);
+  const gradeLabel = gradeN <= 5 ? "Elementary" : gradeN <= 8 ? "Middle School" : gradeN <= 10 ? "High School" : "Senior High";
+
+  return (
+    <div style={{ animation: "fadeUp 0.3s ease" }}>
+      <div style={{ marginBottom: 32 }}>
+        <p style={{ color: t.B, fontWeight: 700, fontSize: 13, letterSpacing: 1, textTransform: "uppercase", marginBottom: 4 }}>Welcome back</p>
+        <h1 style={{ fontSize: 32, fontWeight: 900, color: t.t1, margin: 0 }}>Hello, {user.name.split(" ")[0]}</h1>
+        <p style={{ color: t.t2, marginTop: 8, fontSize: 14 }}>{user.school} · Grade {user.grade} · {gradeLabel}</p>
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(170px,1fr))", gap: 14, marginBottom: 28 }}>
+        {[["AI-Powered", t.B], ["Grade " + user.grade + " Focused", t.A], ["All Subjects", t.C], ["Voice Enabled", t.D]].map(([l, c]) => (
+          <Card t={t} key={l} style={{ padding: 18 }}>
+            <div style={{ width: 8, height: 8, borderRadius: "50%", background: c, marginBottom: 10 }} />
+            <div style={{ fontWeight: 800, color: t.t1, fontSize: 14 }}>{l}</div>
+          </Card>
+        ))}
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(260px,1fr))", gap: 16 }}>
+        {tiles.map(tile => (
+          <Card t={t} key={tile.id} glow={tile.color} style={{ cursor: "pointer", transition: "transform 0.15s" }}
+            onClick={() => setPage(tile.id)}>
+            <div style={{ width: 36, height: 4, borderRadius: 2, background: tile.color, marginBottom: 14 }} />
+            <div style={{ fontWeight: 800, color: t.t1, fontSize: 16, marginBottom: 6 }}>{tile.title}</div>
+            <div style={{ color: t.t2, fontSize: 13, lineHeight: 1.65, marginBottom: 16 }}>{tile.desc}</div>
+            <span style={{ color: tile.color, fontSize: 13, fontWeight: 700 }}>Open →</span>
+          </Card>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/* ── CLASSROOM CAPTURE ──────────────────────────────────────────────────────── */
+function Classroom({ t, user }) {
+  const [recording, setRecording] = useState(false);
+  const [transcript, setTranscript] = useState("");
+  const [interim, setInterim] = useState("");
+  const [subject, setSubject] = useState("Physics");
+  const [secs, setSecs] = useState(0);
+  const [summary, setSummary] = useState("");
+  const [loadingSummary, setLoadingSummary] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const recRef = useRef(null);
+  const timerRef = useRef(null);
+  const subjects = ["Mathematics", "Physics", "Chemistry", "Biology", "Computer Science", "History", "Geography", "English", "Robotics"];
+
+  const startRecording = () => {
+    if (!SpeechRec) { alert("Speech recognition is not supported in your browser. Please use Chrome."); return; }
+    const rec = new SpeechRec();
+    rec.continuous = true; rec.interimResults = true; rec.lang = "en-US";
+    rec.onresult = e => {
+      let final = "", inter = "";
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        if (e.results[i].isFinal) final += e.results[i][0].transcript + " ";
+        else inter = e.results[i][0].transcript;
+      }
+      if (final) setTranscript(p => p + final);
+      setInterim(inter);
+    };
+    rec.onerror = () => {};
+    rec.start();
+    recRef.current = rec;
+    setRecording(true); setSecs(0);
+    timerRef.current = setInterval(() => setSecs(s => s + 1), 1000);
+  };
+
+  const stopRecording = () => {
+    recRef.current?.stop();
+    clearInterval(timerRef.current);
+    setRecording(false); setInterim("");
+  };
+
+  const generateSummary = async () => {
+    if (!transcript) return;
+    setLoadingSummary(true);
+    const res = await claude(
+      `You are an educational AI for a ${gradeCtx(user.grade)}. Generate a concise class summary with three sections: KEY CONCEPTS, IMPORTANT DEFINITIONS, and EXAM-ORIENTED POINTS. Use plain capital letters for section headings. Do NOT use any markdown symbols such as #, *, **, _, backticks, or dashes as bullets. Use plain numbered lists and write in clean readable plain text only.`,
+      [{ role: "user", content: `Subject: ${subject}\n\nTranscript:\n${transcript}` }], 800
+    );
+    setSummary(res); setLoadingSummary(false);
+  };
+
+  const saveTranscript = async () => {
+    const key = `transcript-${Date.now()}`;
+    await ss(key, { subject, transcript, summary, date: new Date().toISOString(), userId: user.id });
+    setSaved(true); setTimeout(() => setSaved(false), 2000);
+  };
+
+  const fmt = s => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+
+  return (
+    <div style={{ animation: "fadeUp 0.3s ease" }}>
+      <h2 style={{ fontSize: 26, fontWeight: 900, color: t.t1, marginBottom: 6 }}>Live Classroom Capture</h2>
+      <p style={{ color: t.t2, marginBottom: 24, fontSize: 14 }}>Real-time speech-to-text recording. Requires Chrome browser for speech recognition.</p>
+
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14, marginBottom: 16 }}>
+        <Field t={t} label="Subject">
+          <select value={subject} onChange={e => setSubject(e.target.value)} style={iS(t)}>
+            {subjects.map(s => <option key={s}>{s}</option>)}
+          </select>
+        </Field>
+        <Card t={t} style={{ padding: 16, display: "flex", flexDirection: "column", justifyContent: "center" }}>
+          <div style={{ color: t.t2, fontSize: 11, fontWeight: 700, textTransform: "uppercase", letterSpacing: 0.8, marginBottom: 4 }}>Date</div>
+          <div style={{ color: t.t1, fontWeight: 700, fontSize: 15 }}>{new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" })}</div>
+        </Card>
+      </div>
+
+      <Card t={t} glow={recording ? t.E : t.B} style={{ textAlign: "center", padding: 40, marginBottom: 16 }}>
+        <div style={{ fontSize: 60, fontWeight: 900, color: recording ? t.E : t.B, fontVariantNumeric: "tabular-nums", letterSpacing: 2, marginBottom: 12 }}>{fmt(secs)}</div>
+        {recording && (
+          <div style={{ display: "flex", justifyContent: "center", alignItems: "flex-end", gap: 3, height: 36, marginBottom: 16 }}>
+            {Array.from({ length: 24 }).map((_, i) => (
+              <div key={i} style={{ width: 3, borderRadius: 2, background: t.E, animation: `audiobar${i % 4} ${0.4 + (i % 5) * 0.1}s ease-in-out infinite alternate`, minHeight: 4 }} />
+            ))}
+          </div>
+        )}
+        {!recording && <div style={{ color: t.t2, fontSize: 14, marginBottom: 20 }}>Click Start to begin live transcription</div>}
+        {interim && <div style={{ color: t.t2, fontStyle: "italic", fontSize: 13, marginBottom: 16, minHeight: 20 }}>{interim}</div>}
+        <Btn t={t} variant={recording ? "danger" : "blue"} onClick={recording ? stopRecording : startRecording}
+          style={{ padding: "13px 40px", fontSize: 15, borderRadius: 50 }}>
+          {recording ? "Stop Recording" : "Start Recording"}
+        </Btn>
+      </Card>
+
+      {transcript && (
+        <Card t={t} style={{ marginBottom: 16 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+            <div style={{ fontWeight: 800, color: t.t1, fontSize: 15 }}>Transcript — {subject}</div>
+            <div style={{ display: "flex", gap: 8 }}>
+              <Badge t={t} color={t.C}>Transcribed</Badge>
+              <span style={{ color: t.t2, fontSize: 12 }}>{transcript.split(" ").length} words</span>
+            </div>
+          </div>
+          <div style={{ color: t.t2, lineHeight: 1.8, fontSize: 14, maxHeight: 180, overflowY: "auto", padding: "12px 14px", background: t.inp, borderRadius: 10, border: `1px solid ${t.inpB}` }}>{transcript}</div>
+          <div style={{ display: "flex", gap: 10, marginTop: 14, flexWrap: "wrap" }}>
+            <Btn t={t} onClick={generateSummary} disabled={loadingSummary} style={{ fontSize: 13, padding: "9px 18px" }}>{loadingSummary ? <Spinner /> : "Generate AI Summary"}</Btn>
+            <Btn t={t} variant="ghost" onClick={saveTranscript} style={{ fontSize: 13, padding: "9px 18px" }}>{saved ? "Saved!" : "Save Transcript"}</Btn>
+            <Btn t={t} variant="ghost" onClick={() => setTranscript("")} style={{ fontSize: 13, padding: "9px 18px" }}>Clear</Btn>
+          </div>
+        </Card>
+      )}
+
+      {summary && (
+        <Card t={t} glow={t.C}>
+          <div style={{ fontWeight: 800, color: t.t1, fontSize: 15, marginBottom: 12 }}>AI Class Summary</div>
+          <div style={{ color: t.t2, lineHeight: 1.85, fontSize: 14, whiteSpace: "pre-wrap" }}>{summary}</div>
+        </Card>
+      )}
+      <style>{`@keyframes audiobar0{from{height:4px}to{height:32px}} @keyframes audiobar1{from{height:8px}to{height:24px}} @keyframes audiobar2{from{height:12px}to{height:36px}} @keyframes audiobar3{from{height:4px}to{height:28px}}`}</style>
+    </div>
+  );
+}
+
+/* ── AI NOTES GENERATOR ─────────────────────────────────────────────────────── */
+function Notes({ t, user }) {
+  const [topic, setTopic] = useState("");
+  const [subject, setSubject] = useState("Physics");
+  const [source, setSource] = useState("topic");
+  const [extraText, setExtraText] = useState("");
+  const [options, setOptions] = useState({ tables: true, definitions: true, examPoints: true, keyConceptMap: true });
+  const [loading, setLoading] = useState(false);
+  const [notes, setNotes] = useState("");
+  const subjects = ["Mathematics", "Physics", "Chemistry", "Biology", "Computer Science", "History", "Geography", "English", "Robotics"];
+
+  const cleanText = (raw) => {
+    return raw
+      .replace(/^#{1,6}\s*/gm, "")          // remove # ## ### headings
+      .replace(/\*\*(.+?)\*\*/g, "$1")       // remove **bold**
+      .replace(/\*(.+?)\*/g, "$1")           // remove *italic*
+      .replace(/__(.+?)__/g, "$1")           // remove __bold__
+      .replace(/_(.+?)_/g, "$1")             // remove _italic_
+      .replace(/`{1,3}[^`]*`{1,3}/g, (m) => m.replace(/`/g, ""))  // remove backticks
+      .replace(/^[-*+]\s+/gm, "  • ")        // convert - / * list markers to bullet
+      .replace(/^\s*>\s*/gm, "")             // remove blockquotes >
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1") // strip markdown links
+      .replace(/\|[-: |]+\|/g, "")           // remove table separator rows
+      .replace(/\|/g, "  ")                  // convert table pipes to spaces
+      .replace(/^---+$/gm, "")               // remove horizontal rules
+      .replace(/\n{3,}/g, "\n\n")            // collapse excessive blank lines
+      .trim();
+  };
+
+  const generate = async () => {
+    if (!topic.trim()) return;
+    setLoading(true); setNotes("");
+    const optStr = Object.entries(options).filter(([, v]) => v).map(([k]) => ({ tables: "Include tables where appropriate", definitions: "Include a definitions section", examPoints: "Include an exam-oriented key points section", keyConceptMap: "Include a concept summary at the start" }[k])).join(". ");
+    const context = source === "text" && extraText ? `\n\nAdditional content to include:\n${extraText}` : "";
+    const res = await claude(
+      `You are an expert educational note writer for a ${gradeCtx(user.grade)}. Create comprehensive, well-structured academic notes. ${optStr}.
+
+STRICT FORMATTING RULES — follow exactly:
+- Do NOT use any markdown symbols: no #, no *, no **, no _, no backticks, no >, no ---, no |
+- Write section headings in PLAIN CAPITAL LETTERS followed by a colon, e.g. "KEY CONCEPTS:"
+- Use plain numbered lists: 1. 2. 3.
+- Use plain bullet points with a dash and space: - item
+- Separate sections with a blank line
+- No special characters, no symbols, no formatting markers whatsoever
+- Write in clean, readable plain text only`,
+      [{ role: "user", content: `Subject: ${subject}\nTopic: ${topic}${context}\n\nGenerate complete, structured academic notes for this topic suitable for the student's grade level.` }], 2000
+    );
+    setNotes(cleanText(res)); setLoading(false);
+  };
+
+  const downloadNotes = () => {
+    const header = `EduHub AI - Study Notes\n${"=".repeat(40)}\nTopic:   ${topic}\nSubject: ${subject}\nGrade:   ${user.grade}\nSchool:  ${user.school}\nDate:    ${new Date().toLocaleDateString("en-US", { weekday: "long", year: "numeric", month: "long", day: "numeric" })}\n${"=".repeat(40)}\n\n`;
+    const content = header + notes;
+    const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${topic.replace(/[^a-z0-9]/gi, "_")}_Notes_Grade${user.grade}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div style={{ animation: "fadeUp 0.3s ease" }}>
+      <h2 style={{ fontSize: 26, fontWeight: 900, color: t.t1, marginBottom: 6 }}>AI Note Generator</h2>
+      <p style={{ color: t.t2, marginBottom: 24, fontSize: 14 }}>Generate structured, exam-ready notes tailored to Grade {user.grade} level. Open the downloaded page to print as PDF.</p>
+
+      <Card t={t} style={{ marginBottom: 16 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14, marginBottom: 14 }}>
+          <Field t={t} label="Subject">
+            <select value={subject} onChange={e => setSubject(e.target.value)} style={iS(t)}>
+              {["Mathematics", "Physics", "Chemistry", "Biology", "Computer Science", "History", "Geography", "English", "Robotics"].map(s => <option key={s}>{s}</option>)}
+            </select>
+          </Field>
+          <Field t={t} label="Topic / Chapter">
+            <input value={topic} onChange={e => setTopic(e.target.value)} placeholder="e.g. Newton's Laws of Motion" style={iS(t)} />
+          </Field>
+        </div>
+
+        <div style={{ display: "flex", gap: 10, marginBottom: 14 }}>
+          {["topic", "text"].map(s => (
+            <button key={s} onClick={() => setSource(s)}
+              style={{ flex: 1, padding: "9px", borderRadius: 10, border: `1px solid ${source === s ? t.B : t.border}`, background: source === s ? t.B + "18" : t.inp, color: source === s ? t.B : t.t2, cursor: "pointer", fontFamily: "inherit", fontWeight: 700, fontSize: 13 }}>
+              {s === "topic" ? "From Topic Name" : "Add Extra Content"}
+            </button>
+          ))}
+        </div>
+
+        {source === "text" && <Field t={t} label="Paste Your Content / Transcript" style={{ marginBottom: 14 }}><textarea value={extraText} onChange={e => setExtraText(e.target.value)} rows={4} placeholder="Paste transcript, chapter text or notes here..." style={{ ...iS(t), resize: "vertical" }} /></Field>}
+
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(2,1fr)", gap: 10, marginBottom: 18 }}>
+          {Object.entries({ tables: "Include Tables", definitions: "Key Definitions", examPoints: "Exam Key Points", keyConceptMap: "Concept Summary" }).map(([k, l]) => (
+            <label key={k} style={{ display: "flex", alignItems: "center", gap: 8, color: t.t2, fontSize: 13, cursor: "pointer" }}>
+              <input type="checkbox" checked={options[k]} onChange={e => setOptions(o => ({ ...o, [k]: e.target.checked }))} style={{ accentColor: t.B, width: 15, height: 15 }} />
+              {l}
+            </label>
+          ))}
+        </div>
+        <Btn t={t} onClick={generate} disabled={loading || !topic.trim()} full style={{ padding: "13px", fontSize: 15 }}>{loading ? <><Spinner /> &nbsp;Generating Notes...</> : "Generate AI Notes"}</Btn>
+      </Card>
+
+      {notes && (
+        <Card t={t} glow={t.C}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
+            <div>
+              <div style={{ fontWeight: 800, color: t.t1, fontSize: 16 }}>{topic} — Notes</div>
+              <div style={{ color: t.t2, fontSize: 13, marginTop: 2 }}>{subject} · Grade {user.grade}</div>
+            </div>
+            <div style={{ display: "flex", gap: 8 }}>
+              <Badge t={t} color={t.C}>Ready</Badge>
+              <Btn t={t} variant="green" onClick={downloadNotes} style={{ fontSize: 13, padding: "8px 16px" }}>Download Notes</Btn>
+            </div>
+          </div>
+          <div style={{ background: t.inp, borderRadius: 10, padding: "16px 18px", maxHeight: 420, overflowY: "auto", border: `1px solid ${t.inpB}` }}>
+            <pre style={{ color: t.t2, fontSize: 13, lineHeight: 1.85, whiteSpace: "pre-wrap", fontFamily: "inherit", margin: 0 }}>{notes}</pre>
+          </div>
+        </Card>
+      )}
+    </div>
+  );
+}
+
+/* ── AI VIDEOS ──────────────────────────────────────────────────────────────── */
+function Videos({ t, user }) {
+  const [topic, setTopic] = useState("");
+  const [subject, setSubject] = useState("Physics");
+  const [duration, setDuration] = useState("3");
+  const [loading, setLoading] = useState(false);
+  const [scenes, setScenes] = useState(null);
+  const [current, setCurrent] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const playRef = useRef(null);
+
+  const generate = async () => {
+    if (!topic.trim()) return;
+    setLoading(true); setScenes(null);
+    const count = duration === "3" ? 5 : duration === "7" ? 8 : 12;
+    const res = await claude(
+      `You are an educational video script writer for a ${gradeCtx(user.grade)}. Create a detailed explainer video storyboard. Return ONLY valid JSON array, no extra text. Format: [{"title":"Scene Title","narration":"What the narrator says (2-4 sentences)","visual":"What appears on screen — describe the visual/diagram","keyPoint":"One core takeaway"}]`,
+      [{ role: "user", content: `Subject: ${subject}, Topic: ${topic}, Number of scenes: ${count}. Create a complete step-by-step explainer video storyboard.` }], 2000
+    );
+    try {
+      const clean = res.replace(/```json|```/g, "").trim();
+      const parsed = JSON.parse(clean);
+      setScenes(parsed); setCurrent(0);
+    } catch { setScenes([{ title: "Script Generated", narration: res.slice(0, 400), visual: "View the full script above", keyPoint: topic }]); }
+    setLoading(false);
+  };
+
+  const startPlay = () => {
+    setPlaying(true); setCurrent(0);
+    const advance = (i) => {
+      if (!scenes || i >= scenes.length) { setPlaying(false); return; }
+      setCurrent(i);
+      speak(scenes[i].narration);
+      playRef.current = setTimeout(() => advance(i + 1), 6000);
+    };
+    advance(0);
+  };
+
+  const stopPlay = () => { setPlaying(false); stopSpeak(); clearTimeout(playRef.current); };
+
+  return (
+    <div style={{ animation: "fadeUp 0.3s ease" }}>
+      <h2 style={{ fontSize: 26, fontWeight: 900, color: t.t1, marginBottom: 6 }}>AI Explainer Video</h2>
+      <p style={{ color: t.t2, marginBottom: 24, fontSize: 14 }}>Generate a full video storyboard with narration. Press Play to hear voiced scene-by-scene explanations.</p>
+
+      <Card t={t} style={{ marginBottom: 16 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 14, marginBottom: 14 }}>
+          <Field t={t} label="Subject">
+            <select value={subject} onChange={e => setSubject(e.target.value)} style={iS(t)}>
+              {["Mathematics", "Physics", "Chemistry", "Biology", "Computer Science", "History", "Robotics"].map(s => <option key={s}>{s}</option>)}
+            </select>
+          </Field>
+          <Field t={t} label="Topic">
+            <input value={topic} onChange={e => setTopic(e.target.value)} placeholder="e.g. Photosynthesis" style={iS(t)} />
+          </Field>
+          <Field t={t} label="Length">
+            <select value={duration} onChange={e => setDuration(e.target.value)} style={iS(t)}>
+              <option value="3">Short (3 min)</option><option value="7">Medium (7 min)</option><option value="12">Full (12 min)</option>
+            </select>
+          </Field>
+        </div>
+        <Btn t={t} variant="violet" onClick={generate} disabled={loading || !topic.trim()} full style={{ padding: "13px", fontSize: 15 }}>{loading ? <><Spinner /> &nbsp;Generating Storyboard...</> : "Generate Video Storyboard"}</Btn>
+      </Card>
+
+      {scenes && (
+        <div>
+          <Card t={t} style={{ marginBottom: 16 }}>
+            <div style={{ background: t.bg2, borderRadius: 12, aspectRatio: "16/9", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", marginBottom: 16, padding: 28, position: "relative", overflow: "hidden", border: `1px solid ${t.border}` }}>
+              <div style={{ position: "absolute", inset: 0, background: `radial-gradient(ellipse at center,${t.D}15,transparent)` }} />
+              <Badge t={t} color={t.D} style={{ position: "absolute", top: 16, left: 16 }}>Scene {current + 1} of {scenes.length}</Badge>
+              {playing && <Badge t={t} color={t.E} style={{ position: "absolute", top: 16, right: 16 }}>Playing</Badge>}
+              <div style={{ fontSize: 13, color: t.B, fontWeight: 700, marginBottom: 10, textAlign: "center", textTransform: "uppercase", letterSpacing: 1 }}>Visual</div>
+              <div style={{ color: t.t1, fontWeight: 800, fontSize: 18, textAlign: "center", marginBottom: 10 }}>{scenes[current]?.title}</div>
+              <div style={{ color: t.t2, fontSize: 14, textAlign: "center", maxWidth: 500, lineHeight: 1.6 }}>{scenes[current]?.visual}</div>
+              <div style={{ marginTop: 16, padding: "10px 20px", background: t.D + "22", border: `1px solid ${t.D}44`, borderRadius: 10, color: t.D, fontSize: 13, fontWeight: 700 }}>{scenes[current]?.keyPoint}</div>
+            </div>
+            <div style={{ background: t.inp, borderRadius: 10, padding: "14px 18px", marginBottom: 16, border: `1px solid ${t.inpB}` }}>
+              <div style={{ color: t.t2, fontSize: 11, fontWeight: 700, textTransform: "uppercase", letterSpacing: 0.8, marginBottom: 6 }}>Narration</div>
+              <div style={{ color: t.t1, fontSize: 14, lineHeight: 1.7 }}>{scenes[current]?.narration}</div>
+            </div>
+            <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+              <Btn t={t} variant={playing ? "danger" : "green"} onClick={playing ? stopPlay : startPlay} style={{ padding: "10px 24px" }}>{playing ? "Stop" : "Play All Scenes"}</Btn>
+              <Btn t={t} variant="ghost" onClick={() => setCurrent(c => Math.max(0, c - 1))} disabled={current === 0} style={{ padding: "10px 16px" }}>← Prev</Btn>
+              <Btn t={t} variant="ghost" onClick={() => { setCurrent(c => Math.min(scenes.length - 1, c + 1)); }} disabled={current === scenes.length - 1} style={{ padding: "10px 16px" }}>Next →</Btn>
+              <span style={{ color: t.t2, fontSize: 13 }}>{scenes.length} scenes · Grade {user.grade} level</span>
+            </div>
+          </Card>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(140px,1fr))", gap: 10 }}>
+            {scenes.map((s, i) => (
+              <div key={i} onClick={() => { setCurrent(i); stopPlay(); }} style={{ padding: "10px 12px", borderRadius: 10, background: i === current ? t.D + "22" : t.inp, border: `1px solid ${i === current ? t.D : t.border}`, cursor: "pointer", transition: "all 0.15s" }}>
+                <div style={{ color: i === current ? t.D : t.t2, fontSize: 11, fontWeight: 700, marginBottom: 4 }}>Scene {i + 1}</div>
+                <div style={{ color: t.t1, fontSize: 12, fontWeight: 600, overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis" }}>{s.title}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ── MISTAKE DETECTION ──────────────────────────────────────────────────────── */
+function Mistakes({ t, user }) {
+  const [question, setQuestion] = useState("");
+  const [answer, setAnswer] = useState("");
+  const [subject, setSubject] = useState("Physics");
+  const [loading, setLoading] = useState(false);
+  const [result, setResult] = useState(null);
+
+  const analyze = async () => {
+    if (!answer.trim()) return;
+    setLoading(true); setResult(null);
+    const res = await claude(
+      `You are a compassionate educational AI for a ${gradeCtx(user.grade)}. Analyze the student's answer and return ONLY valid JSON. Format: {"score":0-100,"overall":"brief verdict","correct":["what they got right"],"mistakes":[{"type":"Conceptual Error|Logic Gap|Step Error|Factual Error","description":"clear explanation of the mistake","severity":"high|medium|low"}],"corrections":["specific corrections needed"],"encouragement":"one kind, motivating sentence","improvedAnswer":"a brief model answer or key points they should have included"}`,
+      [{ role: "user", content: `Subject: ${subject}\nQuestion: ${question || "Not provided"}\nStudent's Answer: ${answer}` }], 1200
+    );
+    try { const clean = res.replace(/```json|```/g, "").trim(); setResult(JSON.parse(clean)); }
+    catch { setResult({ score: 50, overall: "Could not fully parse analysis", correct: [], mistakes: [{ type: "Note", description: res.slice(0, 400), severity: "medium" }], corrections: [], encouragement: "Keep practicing!", improvedAnswer: "" }); }
+    setLoading(false);
+  };
+
+  const sevColor = s => s === "high" ? t.E : s === "medium" ? t.A : t.C;
+
+  return (
+    <div style={{ animation: "fadeUp 0.3s ease" }}>
+      <h2 style={{ fontSize: 26, fontWeight: 900, color: t.t1, marginBottom: 6 }}>Mistake Detection</h2>
+      <p style={{ color: t.t2, marginBottom: 24, fontSize: 14 }}>AI analyzes your answer for conceptual errors, logic gaps, and factual mistakes — with kind, Grade {user.grade} appropriate guidance.</p>
+
+      <Card t={t} style={{ marginBottom: 16 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14, marginBottom: 14 }}>
+          <Field t={t} label="Subject">
+            <select value={subject} onChange={e => setSubject(e.target.value)} style={iS(t)}>
+              {["Mathematics", "Physics", "Chemistry", "Biology", "Computer Science", "History", "Geography", "English"].map(s => <option key={s}>{s}</option>)}
+            </select>
+          </Field>
+          <Field t={t} label="Question (optional)">
+            <input value={question} onChange={e => setQuestion(e.target.value)} placeholder="What was the question?" style={iS(t)} />
+          </Field>
+        </div>
+        <Field t={t} label="Your Answer" style={{ marginBottom: 14 }}>
+          <textarea value={answer} onChange={e => setAnswer(e.target.value)} rows={5} placeholder="Paste or type your answer here..." style={{ ...iS(t), resize: "vertical" }} />
+        </Field>
+        <Btn t={t} onClick={analyze} disabled={loading || !answer.trim()} full style={{ padding: "13px", fontSize: 15 }}>{loading ? <><Spinner /> &nbsp;Analyzing...</> : "Detect Mistakes"}</Btn>
+      </Card>
+
+      {result && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: 14 }}>
+            <Card t={t}><div style={{ color: t.t2, fontSize: 12, fontWeight: 700, textTransform: "uppercase", letterSpacing: 0.8, marginBottom: 6 }}>Verdict</div><div style={{ color: t.t1, fontWeight: 800, fontSize: 20 }}>{result.overall}</div></Card>
+            <Card t={t} style={{ textAlign: "center", minWidth: 100 }}><div style={{ color: t.t2, fontSize: 12, fontWeight: 700, textTransform: "uppercase", letterSpacing: 0.8, marginBottom: 4 }}>Score</div><div style={{ fontSize: 42, fontWeight: 900, color: result.score > 75 ? t.C : result.score > 50 ? t.A : t.E }}>{result.score}%</div></Card>
+          </div>
+
+          {result.correct?.length > 0 && (
+            <Card t={t} glow={t.C}>
+              <div style={{ fontWeight: 700, color: t.C, marginBottom: 10 }}>What You Got Right</div>
+              {result.correct.map((c, i) => <div key={i} style={{ color: t.t2, fontSize: 14, marginBottom: 6, display: "flex", gap: 8 }}><span style={{ color: t.C }}>✓</span>{c}</div>)}
+            </Card>
+          )}
+
+          {result.mistakes?.map((m, i) => (
+            <Card t={t} key={i} glow={sevColor(m.severity)}>
+              <div style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
+                <div style={{ padding: "4px 10px", background: sevColor(m.severity) + "20", color: sevColor(m.severity), borderRadius: 6, fontSize: 11, fontWeight: 700, flexShrink: 0 }}>{m.severity?.toUpperCase()}</div>
+                <div>
+                  <div style={{ fontWeight: 700, color: t.t1, marginBottom: 4 }}>{m.type}</div>
+                  <div style={{ color: t.t2, fontSize: 14, lineHeight: 1.7 }}>{m.description}</div>
+                </div>
+              </div>
+            </Card>
+          ))}
+
+          {result.corrections?.length > 0 && (
+            <Card t={t} glow={t.B}>
+              <div style={{ fontWeight: 700, color: t.B, marginBottom: 10 }}>How to Fix It</div>
+              {result.corrections.map((c, i) => <div key={i} style={{ color: t.t2, fontSize: 14, marginBottom: 8, display: "flex", gap: 8 }}><span style={{ color: t.B }}>→</span>{c}</div>)}
+            </Card>
+          )}
+
+          {result.improvedAnswer && (
+            <Card t={t} style={{ background: t.C + "0D", border: `1px solid ${t.C}30` }}>
+              <div style={{ fontWeight: 700, color: t.C, marginBottom: 8 }}>Model Answer / Key Points</div>
+              <div style={{ color: t.t2, fontSize: 14, lineHeight: 1.75 }}>{result.improvedAnswer}</div>
+            </Card>
+          )}
+
+          <Card t={t} style={{ background: t.D + "0D", border: `1px solid ${t.D}30` }}>
+            <div style={{ color: t.t1, fontWeight: 600, fontSize: 15, fontStyle: "italic" }}>{result.encouragement}</div>
+          </Card>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ── VOICE DOUBT SOLVER ─────────────────────────────────────────────────────── */
+function VoiceDoubt({ t, user }) {
+  const [msgs, setMsgs] = useState([{ role: "buddy", text: `Hi ${user.name.split(" ")[0]}! I'm your EduHub AI tutor. Ask me anything about your studies — you can type or speak your question. I'll explain everything step by step at Grade ${user.grade} level.` }]);
+  const [typed, setTyped] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+  const endRef = useRef(null);
+  const recRef = useRef(null);
+
+  useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth" }); }, [msgs]);
+
+  const send = async (text) => {
+    if (!text.trim()) return;
+    const newMsgs = [...msgs, { role: "user", text }];
+    setMsgs(newMsgs); setTyped(""); setLoading(true);
+    const history = newMsgs.slice(-8).map(m => ({ role: m.role === "user" ? "user" : "assistant", content: m.text }));
+    const res = await claude(
+      `You are EduHub AI, a warm and patient tutor for a ${gradeCtx(user.grade)}. Explain concepts clearly and step by step. Be encouraging. Keep responses concise (under 200 words unless a detailed explanation is genuinely needed). Use simple language appropriate for the grade level.`,
+      history, 800
+    );
+    setMsgs(m => [...m, { role: "buddy", text: res }]);
+    setLoading(false);
+    setSpeaking(true);
+    speak(res);
+    setTimeout(() => setSpeaking(false), res.length * 60);
+  };
+
+  const startListen = () => {
+    if (!SpeechRec) { alert("Speech recognition requires Chrome browser."); return; }
+    const rec = new SpeechRec();
+    rec.lang = "en-US"; rec.interimResults = false;
+    rec.onresult = e => { const txt = e.results[0][0].transcript; setTyped(txt); };
+    rec.onend = () => setListening(false);
+    rec.start(); recRef.current = rec; setListening(true);
+  };
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", height: "calc(100vh - 140px)", animation: "fadeUp 0.3s ease" }}>
+      <div style={{ marginBottom: 16 }}>
+        <h2 style={{ fontSize: 26, fontWeight: 900, color: t.t1, marginBottom: 4 }}>Voice Doubt Solver</h2>
+        <p style={{ color: t.t2, fontSize: 14 }}>Ask any question. Speak or type. Answers are read aloud using your device's voice. Grade {user.grade} level explanations.</p>
+      </div>
+
+      <div style={{ flex: 1, overflowY: "auto", marginBottom: 14, display: "flex", flexDirection: "column", gap: 10 }}>
+        {msgs.map((m, i) => (
+          <div key={i} style={{ display: "flex", justifyContent: m.role === "user" ? "flex-end" : "flex-start", gap: 8 }}>
+            {m.role === "buddy" && (
+              <div style={{ width: 34, height: 34, borderRadius: "50%", background: `linear-gradient(135deg,${t.B},${t.D})`, display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 900, color: "#fff", fontSize: 13, flexShrink: 0 }}>AI</div>
+            )}
+            <div style={{ maxWidth: "78%", background: m.role === "user" ? `linear-gradient(135deg,${t.B},${t.B}CC)` : t.card, border: `1px solid ${t.border}`, borderRadius: m.role === "user" ? "18px 18px 4px 18px" : "18px 18px 18px 4px", padding: "12px 16px", color: m.role === "user" ? "#fff" : t.t1, fontSize: 14, lineHeight: 1.75 }}>
+              {m.text}
+            </div>
+          </div>
+        ))}
+        {loading && (
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <div style={{ width: 34, height: 34, borderRadius: "50%", background: `linear-gradient(135deg,${t.B},${t.D})`, display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 900, color: "#fff", fontSize: 13 }}>AI</div>
+            <div style={{ padding: "12px 18px", background: t.card, borderRadius: 18, border: `1px solid ${t.border}`, display: "flex", gap: 5 }}>
+              {[0, 1, 2].map(i => <div key={i} style={{ width: 7, height: 7, borderRadius: "50%", background: t.B, animation: `dotPulse ${0.6 + i * 0.2}s ease-in-out infinite alternate` }} />)}
+            </div>
+          </div>
+        )}
+        {speaking && !loading && <div style={{ color: t.t2, fontSize: 12, textAlign: "center" }}>Speaking...</div>}
+        <div ref={endRef} />
+      </div>
+
+      <Card t={t} style={{ padding: 12 }}>
+        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <button onClick={listening ? () => { recRef.current?.stop(); setListening(false); } : startListen}
+            style={{ width: 44, height: 44, borderRadius: "50%", border: "none", background: listening ? `linear-gradient(135deg,${t.E},#FB7185)` : `linear-gradient(135deg,${t.B},#38BDF8)`, fontSize: 16, cursor: "pointer", flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center", color: "#fff", fontWeight: 700 }}>
+            {listening ? "■" : "♦"}
+          </button>
+          <input value={typed} onChange={e => setTyped(e.target.value)} onKeyDown={e => e.key === "Enter" && send(typed)}
+            placeholder={listening ? "Listening..." : "Type or speak your question..."}
+            style={{ ...iS(t), flex: 1 }} />
+          <Btn t={t} variant="blue" onClick={() => send(typed)} disabled={loading || !typed.trim()} style={{ padding: "11px 20px" }}>Send</Btn>
+        </div>
+        <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap" }}>
+          {["Explain simply", "Give an example", "Why is this important?", "Test me"].map(s => (
+            <button key={s} onClick={() => send(s)} style={{ background: t.inp, color: t.t2, border: `1px solid ${t.border}`, borderRadius: 16, padding: "5px 12px", fontSize: 12, cursor: "pointer", fontFamily: "inherit" }}>{s}</button>
+          ))}
+        </div>
+      </Card>
+      <style>{`@keyframes dotPulse{from{opacity:0.3;transform:scale(0.7)}to{opacity:1;transform:scale(1.2)}}`}</style>
+    </div>
+  );
+}
+
+/* ── ROBOTICS & AI HUB ──────────────────────────────────────────────────────── */
+function Robotics({ t, user, onUpdateUser }) {
+  const [skillLevel, setSkillLevel] = useState(user.roboticsLevel || null);
+  const [tab, setTab] = useState("chat");
+  const [msgs, setMsgs] = useState([]);
+  const [typed, setTyped] = useState("");
+  const [loading, setLoading] = useState(false);
+  const endRef = useRef(null);
+
+  useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth" }); }, [msgs]);
+
+  const setLevel = async (level) => {
+    const updated = { ...user, roboticsLevel: level };
+    await ss("eduhub-user-" + updated.email.toLowerCase().replace(/[^a-z0-9]/g, ""), updated);
+    onUpdateUser(updated);
+    setSkillLevel(level);
+    const greet = { beginner: `Welcome! I'll start from the very basics — no prior knowledge needed. We'll learn what Arduino is, how to connect LEDs, and build up step by step. What would you like to start with?`, intermediate: `Great! You know the basics, so I'll skip the fundamentals and help you with sensors, motor drivers, and building real projects. What are you working on?`, expert: `Perfect! I'll keep things technical and precise. I can help with advanced sensor integration, custom code logic, multi-module projects, and debugging. What do you need?` }[level];
+    setMsgs([{ role: "buddy", text: greet }]);
+  };
+
+  const sysPrompt = () => {
+    const levelCtx = { beginner: "The student is a COMPLETE BEGINNER — no prior Arduino or electronics knowledge. Start from scratch. Explain everything. Use simple analogies.", intermediate: "The student has INTERMEDIATE knowledge — knows basic Arduino, has used LEDs and simple sensors. Go deeper into projects and sensor combinations.", expert: "The student is an EXPERT — experienced with Arduino, multiple sensors, and building full robots. Be concise, technical, and precise." }[skillLevel] || "";
+    return `You are EduHub AI's Robotics & AI mentor. ${levelCtx} ${gradeCtx(user.grade)}. Be a friendly, practical robotics mentor. Give SHORT, HANDS-ON responses. When showing code, use clean Arduino C++ with comments. Provide step-by-step instructions for projects. For troubleshooting, ask diagnostic questions. Format code properly. Keep responses under 300 words unless showing code.`;
+  };
+
+  const send = async (text) => {
+    if (!text.trim()) return;
+    const newMsgs = [...msgs, { role: "user", text }];
+    setMsgs(newMsgs); setTyped(""); setLoading(true);
+    const res = await claude(sysPrompt(), newMsgs.slice(-8).map(m => ({ role: m.role === "user" ? "user" : "assistant", content: m.text })), 1200);
+    setMsgs(m => [...m, { role: "buddy", text: res }]);
+    setLoading(false);
+  };
+
+  const tabs = [{ id: "chat", label: "AI Mentor" }, { id: "sensors", label: "Sensor Guide" }, { id: "projects", label: "Projects" }, { id: "code", label: "Code Examples" }, { id: "troubleshoot", label: "Troubleshoot" }];
+
+  const sensors = [
+    { name: "HC-SR04 Ultrasonic", range: "2–400cm", pins: "VCC, GND, TRIG, ECHO", desc: "Measures distance using sound pulses. Great for obstacle detection." },
+    { name: "IR Sensor", range: "2–30cm", pins: "VCC, GND, OUT", desc: "Detects objects or follows lines using infrared reflection." },
+    { name: "DHT11 Temp & Humidity", range: "-20°C to 60°C", pins: "VCC, GND, DATA", desc: "Measures temperature and humidity. Needs 10kΩ pull-up resistor." },
+    { name: "Servo Motor SG90", range: "0–180°", pins: "VCC(red), GND(brown), Signal(yellow)", desc: "Rotates to precise angles. Connect signal to PWM pin." },
+    { name: "HC-05 Bluetooth", range: "10m", pins: "VCC, GND, TX→RX, RX→TX", desc: "Adds wireless serial communication via smartphone." },
+    { name: "L298N Motor Driver", range: "5–35V", pins: "ENA,IN1,IN2,IN3,IN4,ENB", desc: "Controls 2 DC motors with speed and direction control." },
+  ];
+
+  const projects = [
+    { name: "Blink LED", level: "Beginner", time: "15 min", desc: "Your first Arduino program — blink an LED on and off." },
+    { name: "Distance Meter", level: "Beginner", time: "45 min", desc: "Show real-time distance on Serial Monitor using HC-SR04." },
+    { name: "Line Following Robot", level: "Beginner", time: "3 hrs", desc: "A 2-wheel robot that follows a black line using IR sensors." },
+    { name: "Obstacle Avoiding Robot", level: "Intermediate", time: "4 hrs", desc: "Auto-navigate and avoid objects with ultrasonic sensor." },
+    { name: "Bluetooth Controlled Car", level: "Intermediate", time: "5 hrs", desc: "Control a robot car wirelessly from your phone via HC-05." },
+    { name: "Smart Weather Station", level: "Intermediate", time: "3 hrs", desc: "Display live temperature and humidity on an LCD screen." },
+    { name: "Robotic Arm", level: "Expert", time: "8 hrs", desc: "Multi-servo arm with 4 degrees of freedom and potentiometer control." },
+    { name: "Voice Controlled Robot", level: "Expert", time: "10 hrs", desc: "Respond to voice commands via Bluetooth and speech-to-text app." },
+  ];
+
+  const codeExamples = [
+    { title: "Blink LED", code: `void setup() {\n  pinMode(13, OUTPUT);  // LED pin as output\n}\n\nvoid loop() {\n  digitalWrite(13, HIGH);  // Turn LED on\n  delay(1000);              // Wait 1 second\n  digitalWrite(13, LOW);   // Turn LED off\n  delay(1000);              // Wait 1 second\n}` },
+    { title: "HC-SR04 Distance", code: `const int TRIG = 9, ECHO = 10;\n\nvoid setup() {\n  Serial.begin(9600);\n  pinMode(TRIG, OUTPUT);\n  pinMode(ECHO, INPUT);\n}\n\nvoid loop() {\n  // Send ultrasonic pulse\n  digitalWrite(TRIG, LOW);\n  delayMicroseconds(2);\n  digitalWrite(TRIG, HIGH);\n  delayMicroseconds(10);\n  digitalWrite(TRIG, LOW);\n\n  // Measure echo time\n  long duration = pulseIn(ECHO, HIGH);\n  float distance = duration * 0.034 / 2;\n\n  Serial.print("Distance: ");\n  Serial.print(distance);\n  Serial.println(" cm");\n  delay(500);\n}` },
+    { title: "Servo Control", code: `#include <Servo.h>\n\nServo myServo;\n\nvoid setup() {\n  myServo.attach(9);  // Servo on pin 9\n}\n\nvoid loop() {\n  // Sweep from 0 to 180 degrees\n  for (int pos = 0; pos <= 180; pos++) {\n    myServo.write(pos);\n    delay(15);\n  }\n  // Sweep back from 180 to 0\n  for (int pos = 180; pos >= 0; pos--) {\n    myServo.write(pos);\n    delay(15);\n  }\n}` },
+  ];
+
+  if (!skillLevel) {
+    return (
+      <div style={{ animation: "fadeUp 0.3s ease" }}>
+        <h2 style={{ fontSize: 26, fontWeight: 900, color: t.t1, marginBottom: 6 }}>Robotics & AI Hub</h2>
+        <p style={{ color: t.t2, marginBottom: 32, fontSize: 14 }}>Before we start, let the AI mentor calibrate to your experience level.</p>
+        <div style={{ maxWidth: 560 }}>
+          <Card t={t} style={{ marginBottom: 14 }}>
+            <div style={{ fontWeight: 800, color: t.t1, fontSize: 18, marginBottom: 6 }}>What is your robotics experience level?</div>
+            <div style={{ color: t.t2, fontSize: 14 }}>The AI mentor will adjust explanations, code complexity, and project suggestions based on your answer.</div>
+          </Card>
+          {[{ id: "beginner", title: "Complete Beginner", desc: "I have never used Arduino or built electronics before. Start from zero." }, { id: "intermediate", title: "Intermediate", desc: "I know the basics, have used Arduino, and want to go further." }, { id: "expert", title: "Expert", desc: "I'm experienced with electronics and robotics. Keep it technical." }].map(l => (
+            <Card t={t} key={l.id} style={{ marginBottom: 12, cursor: "pointer" }} onClick={() => setLevel(l.id)}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <div>
+                  <div style={{ fontWeight: 800, color: t.t1, fontSize: 15, marginBottom: 4 }}>{l.title}</div>
+                  <div style={{ color: t.t2, fontSize: 13 }}>{l.desc}</div>
+                </div>
+                <span style={{ color: t.O, fontSize: 20 }}>→</span>
+              </div>
+            </Card>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ animation: "fadeUp 0.3s ease" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 20 }}>
+        <div>
+          <h2 style={{ fontSize: 26, fontWeight: 900, color: t.t1, marginBottom: 4 }}>Robotics & AI Hub</h2>
+          <div style={{ display: "flex", gap: 8 }}>
+            <Badge t={t} color={t.O}>{skillLevel?.charAt(0).toUpperCase() + skillLevel?.slice(1)} Level</Badge>
+            <Badge t={t} color={t.B}>Grade {user.grade}</Badge>
+          </div>
+        </div>
+        <Btn t={t} variant="ghost" onClick={() => setSkillLevel(null)} style={{ fontSize: 12, padding: "7px 14px" }}>Change Level</Btn>
+      </div>
+
+      <div style={{ display: "flex", gap: 8, marginBottom: 18, overflowX: "auto", paddingBottom: 4 }}>
+        {tabs.map(tb => (
+          <button key={tb.id} onClick={() => setTab(tb.id)}
+            style={{ padding: "8px 18px", borderRadius: 24, border: `1px solid ${tab === tb.id ? t.O : t.border}`, background: tab === tb.id ? t.O + "18" : t.inp, color: tab === tb.id ? t.O : t.t2, cursor: "pointer", fontFamily: "inherit", fontWeight: 700, fontSize: 13, whiteSpace: "nowrap", transition: "all 0.15s" }}>
+            {tb.label}
+          </button>
+        ))}
+      </div>
+
+      {tab === "chat" && (
+        <div style={{ display: "flex", flexDirection: "column" }}>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 14 }}>
+            {(skillLevel === "beginner" ? ["What is Arduino?", "How to blink LED?", "What sensors can I use?"] : skillLevel === "intermediate" ? ["Wire HC-SR04 sensor", "Build line follower", "Explain motor driver"] : ["Interrupt-driven encoder", "PID motor control", "Multi-sensor fusion"]).map(p => (
+              <button key={p} onClick={() => send(p)} style={{ background: t.O + "12", border: `1px solid ${t.O}30`, color: t.O, borderRadius: 18, padding: "6px 14px", fontSize: 12, cursor: "pointer", fontFamily: "inherit" }}>{p}</button>
+            ))}
+          </div>
+          <div style={{ minHeight: 320, maxHeight: 440, overflowY: "auto", display: "flex", flexDirection: "column", gap: 10, marginBottom: 14 }}>
+            {msgs.map((m, i) => (
+              <div key={i} style={{ display: "flex", justifyContent: m.role === "user" ? "flex-end" : "flex-start", gap: 8 }}>
+                {m.role === "buddy" && <div style={{ width: 34, height: 34, borderRadius: "50%", background: `linear-gradient(135deg,${t.O},#FCD34D)`, display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 900, color: "#0F172A", fontSize: 12, flexShrink: 0 }}>AI</div>}
+                <div style={{ maxWidth: "80%", background: m.role === "user" ? `linear-gradient(135deg,${t.B},${t.B}CC)` : t.card, border: `1px solid ${t.border}`, borderRadius: m.role === "user" ? "18px 18px 4px 18px" : "18px 18px 18px 4px", padding: "12px 16px", color: m.role === "user" ? "#fff" : t.t1, fontSize: 13, lineHeight: 1.8, whiteSpace: "pre-wrap" }}>
+                  {m.text}
+                </div>
+              </div>
+            ))}
+            {loading && <div style={{ display: "flex", gap: 8 }}><div style={{ width: 34, height: 34, borderRadius: "50%", background: `linear-gradient(135deg,${t.O},#FCD34D)`, display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 900, color: "#0F172A", fontSize: 12 }}>AI</div><div style={{ padding: "12px 18px", background: t.card, borderRadius: 18, border: `1px solid ${t.border}`, display: "flex", gap: 5 }}>{[0, 1, 2].map(i => <div key={i} style={{ width: 7, height: 7, borderRadius: "50%", background: t.O, animation: `dotPulse ${0.6 + i * 0.2}s ease-in-out infinite alternate` }} />)}</div></div>}
+            <div ref={endRef} />
+          </div>
+          <Card t={t} style={{ padding: 12 }}>
+            <div style={{ display: "flex", gap: 8 }}>
+              <input value={typed} onChange={e => setTyped(e.target.value)} onKeyDown={e => e.key === "Enter" && typed.trim() && send(typed)} placeholder="Ask about Arduino, sensors, wiring, projects, or debugging..." style={{ ...iS(t), flex: 1 }} />
+              <Btn t={t} onClick={() => typed.trim() && send(typed)} disabled={loading} style={{ background: `linear-gradient(135deg,${t.O},#FCD34D)`, color: "#0F172A", padding: "11px 22px" }}>Send</Btn>
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {tab === "sensors" && (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(250px,1fr))", gap: 14 }}>
+          {sensors.map(s => (
+            <Card t={t} key={s.name} style={{ cursor: "pointer" }} onClick={() => { send(`Explain how to use ${s.name} with Arduino — wiring diagram and code example`); setTab("chat"); }}>
+              <div style={{ fontWeight: 800, color: t.t1, fontSize: 14, marginBottom: 6 }}>{s.name}</div>
+              <div style={{ color: t.t2, fontSize: 13, lineHeight: 1.6, marginBottom: 10 }}>{s.desc}</div>
+              <div style={{ fontSize: 12, marginBottom: 4 }}><span style={{ color: t.B, fontWeight: 700 }}>Range: </span><span style={{ color: t.t2 }}>{s.range}</span></div>
+              <div style={{ fontSize: 12, marginBottom: 12 }}><span style={{ color: t.A, fontWeight: 700 }}>Pins: </span><span style={{ color: t.t2 }}>{s.pins}</span></div>
+              <span style={{ color: t.O, fontSize: 12, fontWeight: 700 }}>Ask AI for full guide →</span>
+            </Card>
+          ))}
+        </div>
+      )}
+
+      {tab === "projects" && (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(260px,1fr))", gap: 14 }}>
+          {projects.map(p => (
+            <Card t={t} key={p.name} onClick={() => { send(`Give me complete step-by-step instructions to build: ${p.name}`); setTab("chat"); }} style={{ cursor: "pointer" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 8 }}>
+                <div style={{ fontWeight: 800, color: t.t1, fontSize: 15 }}>{p.name}</div>
+                <Badge t={t} color={p.level === "Beginner" ? t.C : p.level === "Intermediate" ? t.A : t.E}>{p.level}</Badge>
+              </div>
+              <div style={{ color: t.t2, fontSize: 13, lineHeight: 1.6, marginBottom: 10 }}>{p.desc}</div>
+              <div style={{ color: t.B, fontSize: 12, fontWeight: 700, marginBottom: 12 }}>Time: {p.time}</div>
+              <span style={{ color: t.O, fontSize: 12, fontWeight: 700 }}>Get Instructions →</span>
+            </Card>
+          ))}
+        </div>
+      )}
+
+      {tab === "code" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          {codeExamples.map(ex => (
+            <Card t={t} key={ex.title}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+                <div style={{ fontWeight: 800, color: t.t1, fontSize: 15 }}>{ex.title}</div>
+                <Btn t={t} variant="ghost" onClick={() => { send(`Explain this Arduino code in detail:\n${ex.code}`); setTab("chat"); }} style={{ fontSize: 12, padding: "7px 14px" }}>Explain with AI</Btn>
+              </div>
+              <pre style={{ background: t.bg, border: `1px solid ${t.border}`, borderRadius: 10, padding: "16px 18px", color: t.B, fontSize: 12, overflowX: "auto", margin: 0, lineHeight: 1.7, fontFamily: "'Fira Code','Consolas','Courier New',monospace" }}>{ex.code}</pre>
+            </Card>
+          ))}
+          <Card t={t}>
+            <div style={{ fontWeight: 800, color: t.t1, fontSize: 15, marginBottom: 10 }}>Request Custom Code</div>
+            <div style={{ display: "flex", gap: 10 }}>
+              <input placeholder="Describe what you want the code to do..." style={{ ...iS(t), flex: 1 }} onKeyDown={e => { if (e.key === "Enter" && e.target.value.trim()) { send("Write Arduino code for: " + e.target.value); setTab("chat"); e.target.value = ""; } }} />
+              <Btn t={t} style={{ background: `linear-gradient(135deg,${t.O},#FCD34D)`, color: "#0F172A", padding: "11px 20px" }} onClick={e => { const inp = e.target.closest("div").querySelector("input"); if (inp?.value.trim()) { send("Write Arduino code for: " + inp.value); setTab("chat"); inp.value = ""; } }}>Generate</Btn>
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {tab === "troubleshoot" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          <Card t={t}>
+            <div style={{ fontWeight: 800, color: t.t1, fontSize: 16, marginBottom: 8 }}>Describe Your Problem</div>
+            <div style={{ color: t.t2, fontSize: 14, marginBottom: 14 }}>Tell the AI mentor what's not working. It will ask diagnostic questions and walk you through a fix.</div>
+            <textarea rows={4} placeholder="e.g. My servo motor keeps jittering and won't stay at a fixed angle. I'm using pin 9 and a 5V supply..." style={{ ...iS(t), resize: "vertical", marginBottom: 12 }} />
+            <Btn t={t} style={{ background: `linear-gradient(135deg,${t.O},#FCD34D)`, color: "#0F172A", padding: "12px 28px", fontSize: 14 }}
+              onClick={e => { const ta = e.target.closest("div")?.parentElement?.querySelector("textarea"); if (ta?.value.trim()) { send("I have this problem with my robotics project: " + ta.value); setTab("chat"); } }}>
+              Diagnose Problem
+            </Btn>
+          </Card>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(200px,1fr))", gap: 10 }}>
+            {[["Motor not spinning", "Check power and motor driver wiring"], ["Sensor returns 0 always", "Check VCC and signal pin connections"], ["Code won't upload", "Verify COM port and board in Arduino IDE"], ["Arduino keeps resetting", "Check power supply — may need more current"], ["Servo jittering", "Add capacitor across servo power pins"], ["Bluetooth not pairing", "Default password is 1234 or 0000"]].map(([title, hint]) => (
+              <div key={title} onClick={() => { send(`Help me fix this robotics problem: ${title}`); setTab("chat"); }} style={{ padding: "14px", borderRadius: 12, background: t.inp, border: `1px solid ${t.border}`, cursor: "pointer", transition: "all 0.15s" }}>
+                <div style={{ color: t.E, fontWeight: 700, fontSize: 13, marginBottom: 4 }}>{title}</div>
+                <div style={{ color: t.t2, fontSize: 12 }}>{hint}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ── TEACHER HUB ────────────────────────────────────────────────────────────── */
+function Teacher({ t, user }) {
+  const [question, setQuestion] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [insight, setInsight] = useState("");
+
+  const getInsight = async () => {
+    if (!question.trim()) return;
+    setLoading(true);
+    const res = await claude(
+      `You are an AI assistant for teachers at the grade ${user.grade} level. Provide actionable teaching insights, lesson plan suggestions, and student understanding analytics. Be specific and practical. Format your response with clear sections.`,
+      [{ role: "user", content: question }], 1000
+    );
+    setInsight(res); setLoading(false);
+  };
+
+  const topics = [
+    { subject: "Physics", topic: "Newton's Laws", clarity: 84, students: 34, mistakes: "Confusing velocity with speed, misapplying F=ma" },
+    { subject: "Chemistry", topic: "Periodic Table", clarity: 61, students: 29, mistakes: "Wrong electron configuration, confusing groups/periods" },
+    { subject: "Biology", topic: "Cell Division", clarity: 73, students: 31, mistakes: "Confusing mitosis/meiosis stages, missing chromosomal steps" },
+    { subject: "Math", topic: "Trigonometry", clarity: 52, students: 28, mistakes: "Wrong SOH-CAH-TOA application, forgetting reference angles" },
+  ];
+
+  return (
+    <div style={{ animation: "fadeUp 0.3s ease" }}>
+      <h2 style={{ fontSize: 26, fontWeight: 900, color: t.t1, marginBottom: 6 }}>Teacher Hub</h2>
+      <p style={{ color: t.t2, marginBottom: 24, fontSize: 14 }}>AI-powered class analytics, teaching insights, and student understanding data.</p>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(160px,1fr))", gap: 14, marginBottom: 24 }}>
+        {[["127", "Total Students", t.B], ["12", "Classes This Week", t.A], ["71%", "Avg Clarity Score", t.C], ["89", "Doubts Resolved", t.D]].map(([v, l, c]) => (
+          <Card t={t} key={l} glow={c} style={{ padding: 18 }}>
+            <div style={{ fontSize: 32, fontWeight: 900, color: c, marginBottom: 4 }}>{v}</div>
+            <div style={{ color: t.t2, fontSize: 13 }}>{l}</div>
+          </Card>
+        ))}
+      </div>
+
+      <Card t={t} style={{ marginBottom: 20 }}>
+        <div style={{ fontWeight: 800, color: t.t1, fontSize: 16, marginBottom: 16 }}>Topic Clarity Analytics</div>
+        {topics.map(a => (
+          <div key={a.topic} style={{ marginBottom: 18 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
+              <div><span style={{ color: t.t1, fontSize: 14, fontWeight: 700 }}>{a.topic}</span><span style={{ color: t.t2, fontSize: 13 }}> — {a.subject}</span></div>
+              <span style={{ fontWeight: 800, color: a.clarity > 75 ? t.C : a.clarity > 60 ? t.A : t.E }}>{a.clarity}%</span>
+            </div>
+            <div style={{ height: 8, borderRadius: 4, background: t.bg2, overflow: "hidden" }}>
+              <div style={{ height: "100%", width: a.clarity + "%", borderRadius: 4, background: a.clarity > 75 ? `linear-gradient(90deg,${t.C},#34D399)` : a.clarity > 60 ? `linear-gradient(90deg,${t.A},#FBBF24)` : `linear-gradient(90deg,${t.E},#FB7185)`, transition: "width 1s ease" }} />
+            </div>
+            <div style={{ color: t.t2, fontSize: 12, marginTop: 5 }}>{a.students} students · Common mistakes: {a.mistakes}</div>
+          </div>
+        ))}
+      </Card>
+
+      <Card t={t}>
+        <div style={{ fontWeight: 800, color: t.t1, fontSize: 16, marginBottom: 8 }}>AI Teaching Assistant</div>
+        <div style={{ color: t.t2, fontSize: 13, marginBottom: 14 }}>Ask for lesson planning help, teaching strategies, or analysis of student performance data.</div>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 14 }}>
+          {["How to re-explain Newton's Laws to struggling students?", "Suggest activities for low clarity topics", "Generate a quiz for Grade " + user.grade + " Physics"].map(q => (
+            <button key={q} onClick={() => setQuestion(q)} style={{ background: t.inp, color: t.t2, border: `1px solid ${t.border}`, borderRadius: 16, padding: "6px 14px", fontSize: 12, cursor: "pointer", fontFamily: "inherit" }}>{q}</button>
+          ))}
+        </div>
+        <div style={{ display: "flex", gap: 8 }}>
+          <input value={question} onChange={e => setQuestion(e.target.value)} onKeyDown={e => e.key === "Enter" && getInsight()} placeholder="Ask for teaching insights, quiz ideas, or lesson plans..." style={{ ...iS(t), flex: 1 }} />
+          <Btn t={t} onClick={getInsight} disabled={loading || !question.trim()} style={{ padding: "11px 20px" }}>{loading ? <Spinner /> : "Ask AI"}</Btn>
+        </div>
+        {insight && <div style={{ marginTop: 16, background: t.inp, borderRadius: 10, padding: "16px 18px", border: `1px solid ${t.inpB}` }}><pre style={{ color: t.t2, fontSize: 14, lineHeight: 1.8, whiteSpace: "pre-wrap", fontFamily: "inherit", margin: 0 }}>{insight}</pre></div>}
+      </Card>
+    </div>
+  );
+}
+
+/* ── MAIN APP ────────────────────────────────────────────────────────────────── */
+export default function App() {
+  const [user, setUser] = useState(null);
+  const [dark, setDark] = useState(true);
+  const [page, setPage] = useState("dashboard");
+  const [loaded, setLoaded] = useState(false);
+  const t = mkT(dark);
+
+  useEffect(() => {
+    (async () => {
+      const savedUser = await sg("eduhub-active-session");
+      const savedTheme = await sg("eduhub-theme");
+      if (savedUser) setUser(savedUser);
+      if (savedTheme !== null) setDark(savedTheme);
+      setLoaded(true);
+    })();
+  }, []);
+
+  const login = async (u) => { setUser(u); await ss("eduhub-active-session", u); };
+  const logout = async () => { setUser(null); await ss("eduhub-active-session", null); setPage("dashboard"); };
+  const updateUser = async (u) => { setUser(u); await ss("eduhub-active-session", u); };
+  const toggleTheme = async () => { const nd = !dark; setDark(nd); await ss("eduhub-theme", nd); };
+
+  const navItems = [
+    { id: "dashboard", label: "Dashboard" }, { id: "classroom", label: "Live Capture" },
+    { id: "notes", label: "AI Notes" }, { id: "videos", label: "AI Videos" },
+    { id: "mistakes", label: "Mistake Detection" }, { id: "doubt", label: "Doubt Solver" },
+    { id: "robotics", label: "Robotics & AI" }, { id: "teacher", label: "Teacher Hub" },
+  ];
+
+  const pageComponents = { dashboard: Dashboard, classroom: Classroom, notes: Notes, videos: Videos, mistakes: Mistakes, doubt: VoiceDoubt, robotics: Robotics, teacher: Teacher };
+  const PageComp = pageComponents[page] || Dashboard;
+
+  if (!loaded) return <div style={{ minHeight: "100vh", background: dark ? "#070E25" : "#F4F7FF", display: "flex", alignItems: "center", justifyContent: "center" }}><div style={{ width: 40, height: 40, border: "3px solid rgba(255,255,255,0.1)", borderTopColor: "#0EA5E9", borderRadius: "50%", animation: "spin 0.7s linear infinite" }} /></div>;
+
+  if (!user) return (
+    <div style={{ fontFamily: "'Sora','DM Sans',system-ui,sans-serif" }}>
+      <style>{`@import url('https://fonts.googleapis.com/css2?family=Sora:wght@400;600;700;800;900&family=DM+Sans:wght@400;500;700&display=swap'); *{box-sizing:border-box;margin:0;padding:0} @keyframes spin{to{transform:rotate(360deg)}} @keyframes fadeUp{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:none}}`}</style>
+      <div style={{ position: "fixed", top: 16, right: 16, zIndex: 100 }}>
+        <button onClick={toggleTheme} style={{ padding: "8px 14px", borderRadius: 10, border: `1px solid ${t.border}`, background: t.card, color: t.t1, cursor: "pointer", fontFamily: "inherit", fontSize: 13, fontWeight: 700 }}>
+          {dark ? "Light Mode" : "Dark Mode"}
+        </button>
+      </div>
+      <AuthPage t={t} onLogin={login} />
+    </div>
+  );
+
+  return (
+    <div style={{ display: "flex", minHeight: "100vh", background: t.bg, fontFamily: "'Sora','DM Sans',system-ui,sans-serif", color: t.t1, transition: "background 0.3s,color 0.3s" }}>
+      <style>{`@import url('https://fonts.googleapis.com/css2?family=Sora:wght@400;600;700;800;900&family=DM+Sans:wght@400;500;700&display=swap'); *{box-sizing:border-box} ::-webkit-scrollbar{width:5px} ::-webkit-scrollbar-track{background:transparent} ::-webkit-scrollbar-thumb{background:${t.t3};border-radius:3px} input:focus,select:focus,textarea:focus{border-color:${t.B} !important;box-shadow:0 0 0 3px ${t.B}20 !important;outline:none} @keyframes spin{to{transform:rotate(360deg)}} @keyframes fadeUp{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}} @keyframes dotPulse{from{opacity:0.3;transform:scale(0.7)}to{opacity:1;transform:scale(1.2)}}`}</style>
+
+      {/* Background glows */}
+      <div style={{ position: "fixed", inset: 0, overflow: "hidden", pointerEvents: "none", zIndex: 0 }}>
+        <div style={{ position: "absolute", top: "5%", right: "10%", width: 500, height: 500, borderRadius: "50%", background: t.B, opacity: 0.04, filter: "blur(100px)" }} />
+        <div style={{ position: "absolute", bottom: "10%", left: "5%", width: 400, height: 400, borderRadius: "50%", background: t.D, opacity: 0.04, filter: "blur(100px)" }} />
+      </div>
+
+      {/* Sidebar */}
+      <div style={{ width: 220, flexShrink: 0, background: t.nav, borderRight: `1px solid ${t.border}`, display: "flex", flexDirection: "column", position: "sticky", top: 0, height: "100vh", zIndex: 10, backdropFilter: "blur(24px)" }}>
+        {/* Logo */}
+        <div style={{ padding: "22px 20px 18px", borderBottom: `1px solid ${t.border}` }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <div style={{ width: 36, height: 36, borderRadius: 10, background: `linear-gradient(135deg,${t.B},${t.D})`, display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 900, color: "#fff", fontSize: 16 }}>E</div>
+            <div style={{ fontWeight: 900, fontSize: 17, color: t.t1, lineHeight: 1 }}>EduHub <span style={{ color: t.B }}>AI</span></div>
+          </div>
+        </div>
+
+        {/* Nav items */}
+        <nav style={{ flex: 1, padding: "12px 10px", display: "flex", flexDirection: "column", gap: 2, overflowY: "auto" }}>
+          {navItems.map(item => (
+            <button key={item.id} onClick={() => setPage(item.id)}
+              style={{ display: "flex", alignItems: "center", gap: 10, padding: "9px 12px", borderRadius: 9, border: "none", cursor: "pointer", fontFamily: "inherit", fontWeight: page === item.id ? 700 : 500, fontSize: 13, textAlign: "left", transition: "all 0.15s", width: "100%",
+                background: page === item.id ? t.B + "15" : "transparent",
+                color: page === item.id ? t.B : t.t2,
+                borderLeft: `3px solid ${page === item.id ? t.B : "transparent"}` }}>
+              {item.label}
+            </button>
+          ))}
+        </nav>
+
+        {/* Bottom section */}
+        <div style={{ padding: "10px 10px 16px", borderTop: `1px solid ${t.border}` }}>
+          {/* Theme toggle */}
+          <button onClick={toggleTheme} style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", padding: "9px 12px", marginBottom: 4, borderRadius: 9, border: "none", cursor: "pointer", fontFamily: "inherit", background: "transparent", color: t.t2, fontSize: 13, fontWeight: 600 }}>
+            <span>{dark ? "Light Mode" : "Dark Mode"}</span>
+            <div style={{ width: 34, height: 18, borderRadius: 9, background: dark ? t.t3 : t.B, position: "relative", transition: "background 0.3s" }}>
+              <div style={{ position: "absolute", top: 2, left: dark ? 2 : 16, width: 14, height: 14, borderRadius: "50%", background: "#fff", transition: "left 0.3s", boxShadow: "0 1px 3px rgba(0,0,0,0.3)" }} />
+            </div>
+          </button>
+
+          {/* Profile */}
+          <button onClick={() => setPage("profile")} style={{ width: "100%", display: "flex", alignItems: "center", gap: 10, padding: "9px 12px", borderRadius: 9, border: "none", cursor: "pointer", fontFamily: "inherit", background: page === "profile" ? t.B + "12" : "transparent", color: page === "profile" ? t.B : t.t2, fontSize: 13, fontWeight: 600, textAlign: "left" }}>
+            <div style={{ width: 26, height: 26, borderRadius: "50%", background: `linear-gradient(135deg,${t.B},${t.D})`, display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 900, color: "#fff", fontSize: 11, flexShrink: 0 }}>{user.name?.[0]?.toUpperCase()}</div>
+            <div style={{ overflow: "hidden" }}>
+              <div style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", fontSize: 12, fontWeight: 700, color: t.t1 }}>{user.name.split(" ")[0]}</div>
+              <div style={{ fontSize: 11, color: t.t2 }}>Grade {user.grade}</div>
+            </div>
+          </button>
+
+          <button onClick={logout} style={{ width: "100%", padding: "8px 12px", borderRadius: 9, border: "none", cursor: "pointer", fontFamily: "inherit", background: "transparent", color: t.t2, fontSize: 12, textAlign: "left", marginTop: 2 }}>
+            Sign out
+          </button>
+        </div>
+      </div>
+
+      {/* Main content */}
+      <div style={{ flex: 1, overflowY: "auto", padding: 28, position: "relative", zIndex: 1, minWidth: 0 }}>
+        <div style={{ maxWidth: 1080, margin: "0 auto" }} key={page}>
+          {page === "profile"
+            ? <ProfilePage t={t} user={user} onUpdate={updateUser} onBack={() => setPage("dashboard")} />
+            : <PageComp t={t} user={user} setPage={setPage} onUpdateUser={updateUser} />
+          }
+        </div>
+      </div>
+    </div>
+  );
+}
